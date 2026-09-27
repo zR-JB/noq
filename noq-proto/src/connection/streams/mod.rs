@@ -698,17 +698,12 @@ impl PendingStreamsQueue {
             .ok_or(AllocationError)
     }
 
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocationError> {
+    fn reserve(&mut self, total: usize) -> Result<(), AllocationError> {
         if self.allocation_failed {
             return Err(AllocationError);
         }
-        let needed = self
-            .any
-            .len()
-            .checked_add(additional)
-            .ok_or(AllocationError)?;
-        if needed > self.any.capacity() {
-            let capacity = needed.max(self.any.capacity().saturating_mul(2)).max(4);
+        if total > self.any.capacity() {
+            let capacity = total.max(self.any.capacity().saturating_mul(2)).max(4);
             let mut values = Vec::new();
             values
                 .try_reserve_exact(capacity)
@@ -722,8 +717,8 @@ impl PendingStreamsQueue {
             self.any = BinaryHeap::from(values);
             self.allocation.absorb(allocation);
         }
-        if needed > self.affinities.capacity() {
-            let additional_aff = needed.saturating_sub(self.affinities.len());
+        if total > self.affinities.capacity() {
+            let additional_aff = total.saturating_sub(self.affinities.len());
             self.affinities
                 .try_reserve(additional_aff)
                 .map_err(|_| AllocationError)?;
@@ -753,7 +748,7 @@ impl PendingStreamsQueue {
         if self.affinities.contains_key(&StreamIdKey(id)) {
             return;
         }
-        if self.reserve(1).is_err() {
+        if self.reserve(self.affinities.len() + 1).is_err() {
             self.allocation_failed = true;
             return;
         }
@@ -841,12 +836,9 @@ impl PendingStreamsQueue {
     }
 
     fn clear(&mut self) {
-        self.any = BinaryHeap::new();
-        self.sticky = IntMap::default();
-        self.affinities = IntMap::default();
-        self.allocation
-            .resize(0)
-            .expect("releasing pending streams");
+        self.any.clear();
+        self.sticky.clear();
+        self.affinities.clear();
     }
 
     #[cfg(test)]

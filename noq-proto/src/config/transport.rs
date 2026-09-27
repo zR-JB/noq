@@ -164,6 +164,11 @@ impl TransportConfig {
         self
     }
 
+    /// Bytes each connection precharges to its shared budget, including all peer stream state
+    pub fn connection_floor_bytes(&self) -> usize {
+        crate::connection::connection_floor_bytes(self)
+    }
+
     /// Sets the default incremental flag for send streams.
     ///
     /// With the default incremental value of `true`, streams take turns in round-robin order.
