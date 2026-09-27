@@ -1,13 +1,19 @@
-use alloc::collections::BinaryHeap;
+use alloc::vec::Vec;
+use alloc::{
+    collections::{BinaryHeap, btree_map},
+    sync::Arc,
+};
+use core::cmp::Ordering;
+use core::mem;
 use core::ops::{Deref, DerefMut};
 use std::io;
-use core::cmp::Ordering;
 
 use bytes::Bytes;
 use thiserror::Error;
 use tracing::trace;
 
-use super::spaces::Retransmits;
+use super::buffer_budget::{Allocation, AllocationError, BufferBudget};
+use super::spaces::{Retransmits, reserve_control_vec};
 use crate::{
     Dir, IntMap, PathId, StreamId, StreamIdKey, VarInt,
     connection::{
@@ -56,9 +62,9 @@ impl<'a> Streams<'a> {
             return None;
         }
 
+        let id = StreamId::new(self.state.side, dir, self.state.next[dir as usize]);
+        self.state.insert_local(id).ok()?;
         self.state.next[dir as usize] += 1;
-        let id = StreamId::new(self.state.side, dir, self.state.next[dir as usize] - 1);
-        self.state.insert_local(id);
         self.state.send_streams += 1;
         Some(id)
     }
@@ -156,8 +162,8 @@ impl RecvStream<'_> {
     /// attempts to operate on a stream will yield `ClosedStream` errors.
     pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let mut entry = match self.state.recv.entry(self.id) {
-            hash_map::Entry::Occupied(s) => s,
-            hash_map::Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
+            btree_map::Entry::Occupied(s) => s,
+            btree_map::Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
         };
         let stream = get_or_insert_recv(
             self.state.stream_receive_window,
@@ -207,7 +213,7 @@ impl RecvStream<'_> {
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will
     /// return `Err(ClosedStream)`.
     pub fn received_reset(&mut self) -> Result<Option<VarInt>, ClosedStream> {
-        let hash_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
+        let btree_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
             return Err(ClosedStream { _private: () });
         };
         let Some(s) = entry.get().as_ref().and_then(|s| s.as_open_recv()) else {
@@ -308,7 +314,17 @@ impl<'a> SendStream<'a> {
             );
             if !stream.connection_blocked {
                 stream.connection_blocked = true;
-                self.state.connection_blocked.push(self.id);
+                if reserve_control_vec(
+                    &mut self.state.connection_blocked,
+                    Some(&mut self.state.blocked_allocation),
+                    1,
+                )
+                .is_ok()
+                {
+                    self.state.connection_blocked.push(self.id);
+                } else {
+                    self.state.allocation_failed = true;
+                }
             }
             return Err(WriteError::Blocked);
         }
@@ -318,7 +334,17 @@ impl<'a> SendStream<'a> {
             Err(WriteError::Blocked) => {
                 if !stream.connection_blocked {
                     stream.connection_blocked = true;
-                    self.state.connection_blocked.push(self.id);
+                    if reserve_control_vec(
+                        &mut self.state.connection_blocked,
+                        Some(&mut self.state.blocked_allocation),
+                        1,
+                    )
+                    .is_ok()
+                    {
+                        self.state.connection_blocked.push(self.id);
+                    } else {
+                        self.state.allocation_failed = true;
+                    }
                 }
                 return Err(WriteError::Blocked);
             }
@@ -634,6 +660,8 @@ struct PendingStreamsQueue {
     sticky: IntMap<PathIdKey, BinaryHeap<PendingStream>>,
     /// Used as a sort of "reverse index" to find in which queue a stream is currently pending.
     affinities: IntMap<StreamIdKey, Option<PathId>>,
+    allocation: Allocation,
+    allocation_failed: bool,
     /// A monotonically decreasing counter, used to implement round-robin scheduling for streams of
     /// the same priority. Underflowing is not a practical concern, as it is initialized to
     /// u64::MAX and only decremented by 1 in `push_pending`
@@ -641,13 +669,79 @@ struct PendingStreamsQueue {
 }
 
 impl PendingStreamsQueue {
-    fn new() -> Self {
+    fn new(budget: Arc<BufferBudget>) -> Self {
         Self {
             any: BinaryHeap::new(),
             sticky: IntMap::default(),
             affinities: IntMap::default(),
+            allocation: Allocation { budget, bytes: 0 },
+            allocation_failed: false,
             recency: u64::MAX,
         }
+    }
+
+    fn allocated_bytes(&self) -> Result<usize, AllocationError> {
+        let sticky_elems: usize = self
+            .sticky
+            .values()
+            .try_fold(0usize, |acc, heap| acc.checked_add(heap.capacity()))
+            .ok_or(AllocationError)?;
+        let heap_elems = self
+            .any
+            .capacity()
+            .checked_add(sticky_elems)
+            .ok_or(AllocationError)?;
+        let heap_bytes = heap_elems
+            .checked_mul(mem::size_of::<PendingStream>())
+            .ok_or(AllocationError)?;
+        let affinity_bytes = self
+            .affinities
+            .capacity()
+            .checked_mul(mem::size_of::<(StreamIdKey, Option<PathId>)>())
+            .ok_or(AllocationError)?;
+        let sticky_map_bytes = self
+            .sticky
+            .capacity()
+            .checked_mul(mem::size_of::<(PathIdKey, BinaryHeap<PendingStream>)>())
+            .ok_or(AllocationError)?;
+        heap_bytes
+            .checked_add(affinity_bytes)
+            .and_then(|b| b.checked_add(sticky_map_bytes))
+            .ok_or(AllocationError)
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocationError> {
+        if self.allocation_failed {
+            return Err(AllocationError);
+        }
+        let needed = self
+            .any
+            .len()
+            .checked_add(additional)
+            .ok_or(AllocationError)?;
+        if needed > self.any.capacity() {
+            let capacity = needed.max(self.any.capacity().saturating_mul(2)).max(4);
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(capacity)
+                .map_err(|_| AllocationError)?;
+            let extra_bytes = values
+                .capacity()
+                .checked_mul(mem::size_of::<PendingStream>())
+                .ok_or(AllocationError)?;
+            let allocation = self.allocation.budget.acquire(extra_bytes)?;
+            values.extend(mem::take(&mut self.any).into_vec());
+            self.any = BinaryHeap::from(values);
+            self.allocation.absorb(allocation);
+        }
+        if needed > self.affinities.capacity() {
+            let additional_aff = needed.saturating_sub(self.affinities.len());
+            self.affinities
+                .try_reserve(additional_aff)
+                .map_err(|_| AllocationError)?;
+        }
+        let bytes = self.allocated_bytes()?;
+        self.allocation.resize(bytes)
     }
 
     /// Enqueues a stream in its affinity bucket after queued streams of the same priority.
@@ -665,14 +759,17 @@ impl PendingStreamsQueue {
             StreamAffinity::Sticky(path) => Some(path),
             StreamAffinity::Block => return,
         };
-        // Empty writes and late ACKs can leave an entry queued without pending work.
-        // Re-enqueueing that stream keeps its existing turn rather than duplicating it.
-        match self.affinities.entry(StreamIdKey(id)) {
-            hash_map::Entry::Occupied(_) => return,
-            hash_map::Entry::Vacant(entry) => {
-                entry.insert(sticky);
-            }
+        if self.allocation_failed {
+            return;
         }
+        if self.affinities.contains_key(&StreamIdKey(id)) {
+            return;
+        }
+        if self.reserve(1).is_err() {
+            self.allocation_failed = true;
+            return;
+        }
+        self.affinities.insert(StreamIdKey(id), sticky);
         // As the recency counter is monotonically decreasing, we know that using its value to sort
         // this stream will queue it after all other queued streams of the same priority.
         // This is enough to implement round-robin scheduling for streams that are still pending
@@ -689,6 +786,13 @@ impl PendingStreamsQueue {
             id,
         };
         self.queue_mut(sticky).push(pending);
+        if let Ok(bytes) = self.allocated_bytes() {
+            if self.allocation.resize(bytes).is_err() {
+                self.allocation_failed = true;
+            }
+        } else {
+            self.allocation_failed = true;
+        }
     }
 
     /// Removes the highest-ranked entry eligible for this path.
@@ -749,9 +853,12 @@ impl PendingStreamsQueue {
     }
 
     fn clear(&mut self) {
-        self.any.clear();
-        self.sticky.clear();
-        self.affinities.clear();
+        self.any = BinaryHeap::new();
+        self.sticky = IntMap::default();
+        self.affinities = IntMap::default();
+        self.allocation
+            .resize(0)
+            .expect("releasing pending streams");
     }
 
     #[cfg(test)]
