@@ -58,7 +58,7 @@ pub use crate::connection::{
     ConnectionStats, Datagrams, Event, FinishError, FrameStats, MultipathNotNegotiated,
     NetworkChangeHint, PathAbandonReason, PathError, PathEvent, PathId, PathStats, PathStatus,
     ReadError, ReadableError, ReceiveAllocationHandle, RecvStream, ResetStreamAtError,
-    RttEstimator, SendDatagramError, SendStream, SetPathStatusError, ShouldTransmit,
+    RttEstimator, SendDatagramError, SendStream, SetPathStatusError, SharedBudget, ShouldTransmit,
     StreamAffinity, StreamEvent, Streams, UdpStats, WriteError,
 };
 #[cfg(test)]

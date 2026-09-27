@@ -41,6 +41,7 @@ fuzz_target!(|input: (StreamParams, Vec<Operation>)| {
         params.receive_window.into(),
         params.stream_receive_window.into(),
         true,
+        None,
     );
 
     for operation in operations {
