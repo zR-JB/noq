@@ -16,7 +16,7 @@ use super::{
 use rand::{CryptoRng, RngExt};
 use tracing::trace;
 
-use super::{PathId, packet_map::PacketMap, paths::PathResponses, paths::PathRetransmits};
+use super::{PathId, paths::PathResponses, paths::PathRetransmits};
 use crate::{
     Dir, Duration, FourTuple, Instant, StreamId, TransportError, TransportErrorCode, VarInt,
     cid_queue::CidQueue,

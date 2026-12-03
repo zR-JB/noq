@@ -92,13 +92,6 @@ impl<T> PacketMap<T> {
         self.entries.range(range).map(|(&key, value)| (key, value))
     }
 
-    pub(super) fn keys_range(
-        &self,
-        range: impl RangeBounds<u64>,
-    ) -> impl DoubleEndedIterator<Item = u64> {
-        self.entries.range(range).map(|(&key, _)| key)
-    }
-
     pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = (u64, &T)> {
         self.entries.iter().map(|(&key, value)| (key, value))
     }

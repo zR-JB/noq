@@ -1499,9 +1499,13 @@ impl StreamsState {
 
 /// Upper bound of the state charged for `send` and `recv` streams; queues hold at least 4
 fn slot_bytes(send: usize, recv: usize) -> usize {
+    let affinity_slots = send.max(4).saturating_mul(2).next_power_of_two();
     let queues = send
         .max(4)
         .saturating_mul(mem::size_of::<PendingStream>() + mem::size_of::<StreamId>())
+        .saturating_add(
+            affinity_slots.saturating_mul(mem::size_of::<(crate::StreamIdKey, Option<PathId>)>()),
+        )
         .saturating_add(
             event_slots(send, recv)
                 .max(4)
@@ -1586,6 +1590,7 @@ mod tests {
             (16u32 << 20).into(),
             Some((64 * 1024u32).into()),
             (1u32 << 20).into(),
+            true,
             None,
         );
         let (start, rtt) = (Instant::now(), Duration::from_millis(50));
@@ -1612,6 +1617,7 @@ mod tests {
             (256 * 1024u32).into(),
             Some((64 * 1024u32).into()),
             65536u32.into(),
+            true,
             None,
         );
         assert_eq!(state.local_max_data, 64 * 1024);
@@ -1649,6 +1655,7 @@ mod tests {
             65536u32.into(),
             None,
             65536u32.into(),
+            true,
             None,
         );
         let mut rejected = false;
@@ -1685,6 +1692,7 @@ mod tests {
             65536u32.into(),
             None,
             65536u32.into(),
+            true,
             None,
         );
         let first = StreamId::new(Side::Client, Dir::Uni, 0);
@@ -1784,6 +1792,7 @@ mod tests {
             1024u32.into(),
             None,
             1024u32.into(),
+            true,
             None,
         );
         let id = StreamId::new(Side::Client, Dir::Uni, 0);
@@ -1814,6 +1823,7 @@ mod tests {
             4096u32.into(),
             None,
             4096u32.into(),
+            true,
             None,
         );
         let id = StreamId::new(Side::Client, Dir::Uni, 0);
@@ -1884,6 +1894,7 @@ mod tests {
             65536u32.into(),
             None,
             4096u32.into(),
+            true,
             None,
         );
         let ids = [
@@ -2460,7 +2471,7 @@ mod tests {
     fn affinity_queues_share_priority_and_recency() {
         use crate::StreamAffinity::{Any, Sticky};
 
-        let mut queue = PendingStreamsQueue::new();
+        let mut queue = PendingStreamsQueue::new(BufferBudget::new(1024 * 1024, None));
         let ids = [0, 1, 2, 3].map(|i| StreamId::new(Side::Client, Dir::Uni, i));
         let path = PathId::ZERO;
         queue.push_pending(ids[0], 0, true, Any);
@@ -2499,7 +2510,7 @@ mod tests {
             initial_max_stream_data_bidi_remote: 1000u32.into(),
             ..TransportParameters::default()
         });
-        let (mut pending, state) = (Retransmits::default(), ConnState::established());
+        let state = ConnState::established();
         let mut streams = Streams {
             state: &mut server,
             conn_state: &state,
@@ -2510,7 +2521,6 @@ mod tests {
             SendStream {
                 id,
                 state: &mut server,
-                pending: &mut pending,
                 conn_state: &state,
             }
             .write(&[0; 200])
@@ -2524,7 +2534,6 @@ mod tests {
         SendStream {
             id: first,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         }
         .set_affinity(crate::StreamAffinity::Block)
@@ -2538,7 +2547,6 @@ mod tests {
         SendStream {
             id: first,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         }
         .set_affinity(crate::StreamAffinity::Any)
@@ -2657,7 +2665,6 @@ mod tests {
                 let mut stream_b = SendStream {
                     id: id_b,
                     state: &mut server,
-                    pending: &mut pending,
                     conn_state: &state,
                 };
 
@@ -2673,7 +2680,6 @@ mod tests {
                 let mut stream_c = SendStream {
                     id: id_c,
                     state: &mut server,
-                    pending: &mut pending,
                     conn_state: &state,
                 };
 
@@ -2729,7 +2735,7 @@ mod tests {
             ..TransportParameters::default()
         });
 
-        let (mut pending, state) = (Retransmits::default(), ConnState::established());
+        let state = ConnState::established();
         let mut streams = Streams {
             state: &mut server,
             conn_state: &state,
@@ -2749,7 +2755,6 @@ mod tests {
         let mut stream_a = SendStream {
             id: id_a,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_a.set_priority(0).unwrap();
@@ -2759,7 +2764,6 @@ mod tests {
         let mut stream_b = SendStream {
             id: id_b,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_b.set_priority(0).unwrap();
@@ -2769,7 +2773,6 @@ mod tests {
         let mut stream_d = SendStream {
             id: id_d,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_d.set_priority(0).unwrap();
@@ -2780,7 +2783,6 @@ mod tests {
         let mut stream_c = SendStream {
             id: id_c,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_c.set_priority(0).unwrap();
@@ -2790,7 +2792,6 @@ mod tests {
         let mut stream_e = SendStream {
             id: id_e,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         // Mark stream e as non-incremental with the highest priority
@@ -2801,7 +2802,6 @@ mod tests {
         let mut stream_f = SendStream {
             id: id_f,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_f.set_priority(i32::MAX).unwrap();
@@ -2811,7 +2811,6 @@ mod tests {
         let mut stream_g = SendStream {
             id: id_g,
             state: &mut server,
-            pending: &mut pending,
             conn_state: &state,
         };
         stream_g.set_priority(i32::MIN).unwrap();
@@ -3486,7 +3485,7 @@ mod tests {
             conn_state: &conn_state,
         };
         while stream.write(&data).is_ok() {}
-        while !stream.state.write_frames_for_test(1200, true).is_empty() {}
+        while !stream.state.write_frames_for_test(1200).is_empty() {}
         let end = stream.state.send[&id].as_ref().unwrap().pending.offset();
         stream
             .state
@@ -3507,7 +3506,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let retransmitted = stream.state.write_frames_for_test(100_000, true);
+        let retransmitted = stream.state.write_frames_for_test(100_000);
         assert_eq!(
             retransmitted
                 .iter()
@@ -3551,7 +3550,7 @@ mod tests {
                 fin: false,
             })
             .unwrap();
-        let frames = stream.state.write_frames_for_test(1200, true);
+        let frames = stream.state.write_frames_for_test(1200);
         assert!(
             frames
                 .iter()
@@ -3582,7 +3581,7 @@ mod tests {
         let used = budget.used();
         let mut sent = Vec::new();
         loop {
-            let frames = sender.write_frames_for_test(1200, true);
+            let frames = sender.write_frames_for_test(1200);
             if frames.is_empty() {
                 break;
             }
@@ -3593,7 +3592,7 @@ mod tests {
         }
         assert_eq!(budget.used(), used);
         loop {
-            let frames = sender.write_frames_for_test(1200, true);
+            let frames = sender.write_frames_for_test(1200);
             if frames.is_empty() {
                 break;
             }
@@ -4386,10 +4385,10 @@ mod tests {
         // The stream is queued for a RESET_STREAM_AT frame carrying the reliable size, and still
         // has reliable data to send.
         assert!(server.send_control.contains(&id));
-        assert!(server.can_send_stream_data());
+        assert!(server.can_send_any_stream_data());
 
         // Only the reliable prefix [0, 4) is sent, and never with a FIN (the frame ends the stream).
-        let metas = server.write_frames_for_test(1200, true);
+        let metas = server.write_frames_for_test(1200);
         let sent: u64 = metas.iter().map(|m| m.offsets.end - m.offsets.start).sum();
         assert_eq!(sent, 4, "only the reliable prefix is transmitted");
         assert!(
