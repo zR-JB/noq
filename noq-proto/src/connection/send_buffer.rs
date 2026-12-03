@@ -428,17 +428,10 @@ impl SendBuffer {
     /// Discards all buffered data and keeps the offset as the stream's final size.
     pub(super) fn clear(&mut self) {
         let offset = self.offset();
-        *self = Self {
-            data: SendBufferData {
-                offset,
-                len: 0,
-                segments: VecDeque::new(),
-                last_segment: BytesMut::new(),
-            },
-            unsent: offset,
-            acks: ArrayRangeSet::new(),
-            retransmits: ArrayRangeSet::new(),
-        };
+        let budget = self.data.allocation.budget.clone();
+        *self = Self::new(budget);
+        self.data.offset = offset;
+        self.unsent = offset;
     }
 
     /// Discard a range of acknowledged stream data

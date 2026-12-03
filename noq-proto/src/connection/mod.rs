@@ -79,7 +79,6 @@ mod packet_builder;
 use packet_builder::{PacketBuilder, PadDatagram};
 
 mod packet_crypto;
-mod packet_map;
 use packet_crypto::CryptoState;
 pub(crate) use packet_crypto::EncryptionLevel;
 
@@ -1606,6 +1605,7 @@ impl Connection {
             if !track {
                 can_send.other = false;
                 can_send.space_specific = false;
+                can_send.probing_frames = false;
             }
             let needs_loss_probe = self.spaces[space_id].for_path(path_id).loss_probes > 0;
             let mut probe_ping = false;
@@ -1670,7 +1670,8 @@ impl Connection {
                     self.path_congestion_check(space_id, path_id, transmit, &can_send, now);
                 if path_blocked == PathBlocked::Congestion
                     && can_send.acks
-                    && scheduling_info.may_send_data
+                    && scheduling_info.can_send_data
+                    && scheduling_info.status_allows_data
                     && !scheduling_info.is_abandoned
                 {
                     #[cfg(test)]
@@ -3367,14 +3368,7 @@ impl Connection {
         }
 
         for range in ack.iter() {
-            let spurious_losses: Vec<u64> = lost_packets
-                .range(range.clone())
-                .map(|(&pn, _info)| pn)
-                .collect();
-
-            for pn in spurious_losses {
-                lost_packets.remove(&pn);
-            }
+            lost_packets.retain(|pn, _| !range.contains(&pn));
         }
 
         // If this ACK frame acknowledged all deemed lost packets,
@@ -4457,7 +4451,7 @@ impl Connection {
             .paths
             .get_mut(&PathId::ZERO)
             .expect("PathId::ZERO is alive while Initial/Handshake spaces exist");
-        for packet in sent_packets.into_values() {
+        for (_, packet) in sent_packets.into_iter() {
             path.data.remove_in_flight(&packet);
         }
 
