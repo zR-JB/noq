@@ -5764,13 +5764,11 @@ fn initial_tail_loss_probe() {
 fn congestion_blocked_ack_defers_ping() {
     let _guard = subscribe();
     let mut transport = TransportConfig::default();
+    transport.mtu_discovery_config(None);
     let mut congestion = crate::congestion::CubicConfig::default();
     congestion.initial_window(16 * 1024);
     transport.congestion_controller_factory(Arc::new(congestion));
-    let mut pair = ConnPair::builder()
-        .with_transport_cfg(transport)
-        .disable_mtud_discovery()
-        .connect();
+    let mut pair = ConnPair::builder().with_transport_cfg(transport).connect();
     let stream = pair.streams(Client).open(Dir::Uni).unwrap();
     pair.send_stream(Client, stream)
         .write(&[0; 64 * 1024])
@@ -5797,7 +5795,7 @@ fn congestion_blocked_ack_defers_ping() {
 
 #[test]
 fn packet_metadata_pressure_preserves_bidirectional_delivery() -> TestResult {
-    assert!(bidirectional_metadata_pressure(6, 19)?.untracked_probes > 0);
+    assert!(bidirectional_metadata_pressure(6, 18)?.untracked_probes > 0);
     Ok(())
 }
 
@@ -6665,7 +6663,6 @@ fn untracked_probes_back_off_from_their_send_time() {
     let _guard = subscribe();
     let mut pair = ConnPair::builder()
         .with_latency(Duration::from_millis(10))
-        .disable_mtud_discovery()
         .connect();
     let stream = pair.streams(Client).open(Dir::Uni).unwrap();
     pair.send_stream(Client, stream).write(b"lost").unwrap();
@@ -6699,7 +6696,6 @@ fn untracked_largest_acknowledged_keeps_ecn_and_rtt() {
     let _guard = subscribe();
     let mut pair = ConnPair::builder()
         .with_latency(Duration::from_millis(10))
-        .disable_mtud_discovery()
         .connect();
     let stream = pair.streams(Client).open(Dir::Uni).unwrap();
     pair.send_stream(Client, stream).write(b"marked").unwrap();
