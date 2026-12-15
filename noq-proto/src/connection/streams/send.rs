@@ -163,7 +163,8 @@ impl Send {
         if let Some(error_code) = self.stop_reason {
             return Err(WriteError::Stopped(error_code));
         }
-        // After the stop: a peer may grant no connection credit until the reset that a stop leads to
+        // After the stop: a peer may grant no connection credit until the reset that a stop leads
+        // to
         let limit = limit.min(self.max_data - self.pending.offset());
         if limit == 0 {
             return Err(WriteError::Blocked);

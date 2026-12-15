@@ -5,9 +5,7 @@ use core::{mem, ops::Range};
 
 use super::buffer_budget::COPY_BLOCK_BYTES;
 
-use super::buffer_budget::{
-    Allocation, AllocationError, BufferBudget, ChargedRanges, OwnedBacking,
-};
+use super::buffer_budget::{Allocation, AllocationError, BufferBudget, ChargedRanges, OwnedBacking};
 #[cfg(test)]
 use bytes::BytesMut;
 use bytes::{Buf, BufMut, Bytes};

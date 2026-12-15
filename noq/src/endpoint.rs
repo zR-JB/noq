@@ -983,7 +983,8 @@ impl std::ops::Deref for EndpointRef {
 /// carry more datagrams than one cooperative turn processes.
 const RECV_BUFFER_BYTES: usize = 384 * 1024;
 
-/// Bytes of an endpoint's receive batch for `segments` GRO segments of up to `packet` bytes per message.
+/// Bytes of an endpoint's receive batch for `segments` GRO segments of up to `packet` bytes per
+/// message.
 pub fn receive_batch_bytes(packet: usize, segments: usize) -> usize {
     let slot = packet * segments;
     slot * (RECV_BUFFER_BYTES / slot).clamp(1, BATCH_SIZE)
