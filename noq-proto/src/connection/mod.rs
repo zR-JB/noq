@@ -4923,8 +4923,9 @@ impl Connection {
 
                 let space = &mut self.spaces[SpaceId::Initial];
                 if let Some(info) = space.for_path(PathId::ZERO).take(0) {
-                    // The Retry answers the first Initial unless a probe repeated it: a round trip that paces the
-                    // resent Initial instead of the initial RTT, as quic-go does.
+                    // The Retry answers the first Initial unless a probe repeated it: a round trip
+                    // that paces the resent Initial instead of the initial RTT,
+                    // as quic-go does.
                     let path = self.path_data_mut(PathId::ZERO);
                     if path.pto_count == 0 {
                         let sample = now.saturating_duration_since(info.time_sent);
@@ -8326,7 +8327,8 @@ mod tests {
             conn.close(now, 0u32.into(), Bytes::new());
             let mut buf = Vec::new();
             let Some(_) = conn.poll_transmit(now, NonZeroUsize::MIN, &mut buf) else {
-                // A token leaving no room for a CRYPTO or CONNECTION_CLOSE frame kills the connection.
+                // A token leaving no room for a CRYPTO or CONNECTION_CLOSE frame kills the
+                // connection.
                 continue;
             };
             assert!(buf.len() <= 1200, "token {token_len}");

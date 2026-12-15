@@ -811,8 +811,9 @@ mod tests {
         let outcome = r
             .reset_at(7u32.into(), 100u32.into(), 40u32.into(), 30, WINDOW)
             .unwrap();
-        // The never-arriving tail [30, 100) is accounted as received (70 bytes); the never-delivered
-        // tail [40, 100) releases its connection credit immediately (60 bytes).
+        // The never-arriving tail [30, 100) is accounted as received (70 bytes); the
+        // never-delivered tail [40, 100) releases its connection credit immediately (60
+        // bytes).
         assert_eq!(
             outcome,
             ResetAtOutcome::Applied {

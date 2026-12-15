@@ -215,7 +215,7 @@ pub struct StreamsState {
     /// [`SendStream::set_incremental`]: crate::SendStream::set_incremental
     pub(super) default_incremental: bool,
     /// Whether the peer advertised the `reset_stream_at` transport parameter, i.e. whether it can
-    /// receive RESET_STREAM_AT frames. Gates use of [`SendStream::reset_at`].
+    /// receive RESET_STREAM_AT frames. Gates use of [`crate::SendStream::reset_at`].
     pub(super) peer_reset_stream_at: bool,
 }
 
@@ -485,8 +485,7 @@ impl StreamsState {
     /// Process incoming RESET_STREAM_AT (reliable reset) frame
     ///
     /// If successful, returns whether a `MAX_DATA` frame needs to be transmitted.
-    #[allow(unreachable_pub)] // fuzzing only
-    pub fn received_reset_at(
+    pub(crate) fn received_reset_at(
         &mut self,
         frame: frame::ResetStreamAt,
     ) -> Result<ShouldTransmit, TransportError> {
@@ -568,15 +567,11 @@ impl StreamsState {
         self.ensure_remote(id);
 
         let max_send_data = self.max_send_data(id);
-        let Some(stream) = self
-            .send
-            .get_mut(&id)
-            .map(get_or_insert_send(
-                max_send_data,
-                self.default_incremental,
-                self.transmit.clone(),
-            ))
-        else {
+        let Some(stream) = self.send.get_mut(&id).map(get_or_insert_send(
+            max_send_data,
+            self.default_incremental,
+            self.transmit.clone(),
+        )) else {
             return;
         };
 
@@ -1083,15 +1078,11 @@ impl StreamsState {
 
         let write_limit = self.write_limit();
         let max_send_data = self.max_send_data(id);
-        if let Some(ss) = self
-            .send
-            .get_mut(&id)
-            .map(get_or_insert_send(
-                max_send_data,
-                self.default_incremental,
-                self.transmit.clone(),
-            ))
-        {
+        if let Some(ss) = self.send.get_mut(&id).map(get_or_insert_send(
+            max_send_data,
+            self.default_incremental,
+            self.transmit.clone(),
+        )) {
             if ss.increase_max_data(offset) {
                 if write_limit > 0 {
                     self.events.push_back(StreamEvent::Writable { id });
@@ -4387,7 +4378,8 @@ mod tests {
         assert!(server.send_control.contains(&id));
         assert!(server.can_send_any_stream_data());
 
-        // Only the reliable prefix [0, 4) is sent, and never with a FIN (the frame ends the stream).
+        // Only the reliable prefix [0, 4) is sent, and never with a FIN (the frame ends the
+        // stream).
         let metas = server.write_frames_for_test(1200);
         let sent: u64 = metas.iter().map(|m| m.offsets.end - m.offsets.start).sum();
         assert_eq!(sent, 4, "only the reliable prefix is transmitted");
