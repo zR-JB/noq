@@ -57,10 +57,9 @@ pub use crate::connection::{
     Chunk, Chunks, ClosePathError, ClosedPath, ClosedStream, Connection, ConnectionError,
     ConnectionStats, Datagrams, Event, FinishError, FrameStats, MultipathNotNegotiated,
     NetworkChangeHint, PacketCharge, PacketQueue, PathAbandonReason, PathError, PathEvent, PathId,
-    PathStats, PathStatus, ReadError, ReadableError, RecvStream,
-    ResetStreamAtError, RttEstimator, SendDatagramError, SendStream, SetPathStatusError,
-    SharedBudget, ShouldTransmit, StreamAffinity, StreamEvent,
-    Streams, UdpStats, WriteError,
+    PathStats, PathStatus, ReadError, ReadableError, RecvStream, ResetStreamAtError, RttEstimator,
+    SendDatagramError, SendStream, SetPathStatusError, SharedBudget, ShouldTransmit,
+    StreamAffinity, StreamEvent, Streams, UdpStats, WriteError,
 };
 #[cfg(test)]
 use test_strategy::Arbitrary;
