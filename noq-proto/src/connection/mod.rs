@@ -7625,10 +7625,11 @@ impl Connection {
     /// confirmed when you know the peer successfully received and successfully processed
     /// your TLS Finished message.
     ///
-    /// Implementation-wise this is the point at which the handshake crypto keys are
-    /// discarded. So we can use this to know if the handshake is confirmed.
+    /// Initial keys outlive a refusal that never installed Handshake keys.
     fn is_handshake_confirmed(&self) -> bool {
-        !self.is_handshaking() && !self.crypto_state.has_keys(EncryptionLevel::Handshake)
+        !self.is_handshaking()
+            && !self.crypto_state.has_keys(EncryptionLevel::Initial)
+            && !self.crypto_state.has_keys(EncryptionLevel::Handshake)
     }
 }
 
