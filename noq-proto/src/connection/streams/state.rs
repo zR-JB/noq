@@ -112,6 +112,13 @@ impl StreamEvents {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamsBlocked {
+    No,
+    Unreported,
+    Reported,
+}
+
 #[allow(unreachable_pub)] // fuzzing only
 pub struct StreamsState {
     pub(super) side: Side,
@@ -205,7 +212,7 @@ pub struct StreamsState {
     /// The latest STREAM frame arrival and smoothed RTT, which time autotuning epochs
     clock: Option<(Instant, Duration)>,
     /// Whether the locally-initiated stream limit has been hit, per direction
-    pub(super) streams_blocked: [bool; 2],
+    pub(super) streams_blocked: [StreamsBlocked; 2],
     /// Whether streams are interleaved by default.
     /// [`TransportConfig::send_fairness`] sets this default. [`SendStream::set_incremental`]
     /// overrides it for an individual stream and describes how interleaving works within a
@@ -293,7 +300,7 @@ impl StreamsState {
             bytes_read: 0,
             tuning_epoch: None,
             clock: None,
-            streams_blocked: [false, false],
+            streams_blocked: [StreamsBlocked::No; 2],
             default_incremental,
             peer_reset_stream_at: false,
             slots,
@@ -316,6 +323,12 @@ impl StreamsState {
         self.initial_max_stream_data_bidi_remote = params.initial_max_stream_data_bidi_remote;
         self.max[Dir::Bi as usize] = params.initial_max_streams_bidi.into();
         self.max[Dir::Uni as usize] = params.initial_max_streams_uni.into();
+        for dir in Dir::iter() {
+            let i = dir as usize;
+            if self.streams_blocked[i] != StreamsBlocked::No && self.next[i] < self.max[i] {
+                self.streams_available(dir);
+            }
+        }
         self.received_max_data(params.initial_max_data);
         for (&id, slot) in self.send.iter_mut() {
             if id.initiator() != self.side
@@ -837,9 +850,9 @@ impl StreamsState {
 
         // STREAMS_BLOCKED
         for dir in Dir::iter() {
-            if self.streams_blocked[dir as usize] {
+            if self.streams_blocked[dir as usize] == StreamsBlocked::Unreported {
                 pending.streams_blocked[dir as usize] = true;
-                self.streams_blocked[dir as usize] = false;
+                self.streams_blocked[dir as usize] = StreamsBlocked::Reported;
             }
 
             if !pending.streams_blocked[dir as usize]
@@ -1051,11 +1064,15 @@ impl StreamsState {
         let current = &mut self.max[dir as usize];
         if count > *current {
             *current = count;
-            self.streams_blocked[dir as usize] = false;
-            self.events.push_back(StreamEvent::Available { dir });
+            self.streams_available(dir);
         }
 
         Ok(())
+    }
+
+    fn streams_available(&mut self, dir: Dir) {
+        self.streams_blocked[dir as usize] = StreamsBlocked::No;
+        self.events.push_back(StreamEvent::Available { dir });
     }
 
     /// Handle increase to connection-level flow control limit

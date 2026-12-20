@@ -1591,6 +1591,46 @@ fn stream_id_limit() {
 }
 
 #[test]
+fn split_client_hello_wakes_blocked_streams() {
+    let server = ServerConfig::with_crypto(Arc::new(server_crypto_with_alpn(vec![b"h3".to_vec()])));
+    let mut pair = Pair::new(Default::default(), server);
+    let alpn = (0..60)
+        .map(|i| format!("padding-protocol-{i:03}").into_bytes())
+        .chain([b"h3".to_vec()])
+        .collect();
+    pair.begin_connect(ClientConfig::new(Arc::new(client_crypto_with_alpn(alpn))));
+    pair.drive_client();
+    let (time, first) = pair.server.inbound.pop_first().unwrap();
+    let rest: Vec<_> = pair.server.inbound.drain().collect();
+    assert!(!rest.is_empty());
+    pair.server.inbound.push(time, first);
+    pair.drive_server();
+    let ch = pair.server.assert_accept();
+    for dir in Dir::iter() {
+        assert!(pair.server_streams(ch).open(dir).is_none());
+    }
+
+    for (time, packet) in rest {
+        pair.server.inbound.push(time, packet);
+    }
+    pair.drive_server();
+    let mut available = [0; 2];
+    while let Some(event) = pair.server_conn_mut(ch).poll() {
+        if let Event::Stream(StreamEvent::Available { dir }) = event {
+            available[dir as usize] += 1;
+        }
+    }
+    assert_eq!(available, [1, 1]);
+    for dir in Dir::iter() {
+        assert!(pair.server_streams(ch).open(dir).is_some());
+    }
+    pair.drive();
+    let frames = pair.server_conn_mut(ch).stats().frame_tx;
+    assert_eq!(frames.streams_blocked_uni, 0);
+    assert_eq!(frames.streams_blocked_bidi, 0);
+}
+
+#[test]
 fn streams_blocked() {
     let _guard = subscribe();
     let server = ServerConfig {
