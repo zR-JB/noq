@@ -139,7 +139,7 @@ impl Datagrams<'_> {
             .peer_params
             .max_datagram_frame_size?
             .into_inner()
-            .saturating_sub(Datagram::SIZE_BOUND as u64);
+            .checked_sub(Datagram::SIZE_BOUND as u64)?;
         Some(limit.min(max_size as u64) as usize)
     }
 
@@ -180,6 +180,12 @@ impl Datagrams<'_> {
                     .saturating_sub(OwnedBacking::OVERHEAD_BYTES),
             )
     }
+}
+
+pub(crate) fn max_datagram_frame_size(receive_buffer_size: usize) -> Option<usize> {
+    receive_buffer_size
+        .checked_sub(size_of::<Datagram>())
+        .map(|payload| payload + 1)
 }
 
 pub(super) struct DatagramState {
@@ -322,7 +328,7 @@ impl DatagramState {
     pub(super) fn drop_oversized(&mut self, max_payload: usize) -> bool {
         let mut dropped_any = false;
         self.outgoing.queue.retain(|datagram| {
-            let result = datagram.data.len() < max_payload;
+            let result = datagram.data.len() <= max_payload;
             if !result {
                 trace!(
                     "dropping {} byte datagram violating {} byte limit",
@@ -474,7 +480,6 @@ impl DatagramBuffer {
         self.queue.len()
     }
 
-    /// Removes and returns the first `n` datagrams, in arrival order.
     fn drain_front(&mut self, n: usize) -> impl Iterator<Item = Datagram> + '_ {
         let payload_bytes = &mut self.payload_bytes;
         self.queue.drain(..n).inspect(|datagram| {
@@ -499,6 +504,21 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+
+    #[test]
+    fn pmtu_cleanup_preserves_datagrams_at_the_limit() {
+        let mut state = DatagramState::default();
+        let valid = b"max-size";
+        state.outgoing.push_copy(valid).unwrap();
+        state.outgoing.push_copy(b"oversized").unwrap();
+        assert!(state.drop_oversized(valid.len()));
+        assert_eq!(
+            state.outgoing.memory_used(),
+            valid.len() + size_of::<Datagram>()
+        );
+        assert_eq!(state.outgoing.pop_front().unwrap().data, &valid[..]);
+        assert!(state.outgoing.is_empty());
+    }
 
     #[test]
     fn delivered_datagrams_keep_aggregate_backing_credit() {

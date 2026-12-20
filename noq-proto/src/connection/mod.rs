@@ -70,6 +70,7 @@ use cid_state::CidState;
 
 mod datagrams;
 use datagrams::DatagramState;
+pub(crate) use datagrams::max_datagram_frame_size;
 pub use datagrams::{Datagrams, SendDatagramError};
 
 mod mtud;
