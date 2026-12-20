@@ -346,12 +346,9 @@ fn client_stateless_reset() {
     );
     info!("resetting");
     pair.drive();
-    assert_matches!(
-        pair.server_conn_mut(server_ch).poll(),
-        Some(Event::ConnectionLost {
-            reason: ConnectionError::Reset
-        })
-    );
+    let server = pair.server_conn_mut(server_ch);
+    assert!(server.is_drained());
+    assert_matches!(server.poll(), None);
 }
 
 /// The client reads CONNECTION_CLOSE after the server forgets the connection.
