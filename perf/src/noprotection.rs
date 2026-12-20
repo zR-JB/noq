@@ -1,7 +1,7 @@
 use bytes::BytesMut;
 
 use noq_proto::{
-    ConnectionId, PathId, Side, TransportError,
+    ConnectionId, PathId, Side, SpaceId, TransportError,
     crypto::{
         self, CryptoError,
         rustls::{QuicClientConfig, QuicServerConfig},
@@ -91,8 +91,8 @@ impl crypto::Session for NoProtectionSession {
         self.inner.is_handshaking()
     }
 
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
-        self.inner.read_handshake(buf)
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {
+        self.inner.read_handshake(space, buf)
     }
 
     fn transport_parameters(

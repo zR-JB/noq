@@ -64,11 +64,11 @@ pub async fn connect_client(
     let mut roots = RootCertStore::empty();
     roots.add(server_cert)?;
 
-    let default_provider = rustls::crypto::ring::default_provider();
-    let provider = rustls::crypto::CryptoProvider {
-        cipher_suites: vec![opt.cipher.as_rustls()],
-        ..default_provider
-    };
+    let mut provider = noq::crypto::rustls::ring_provider();
+    provider.cipher_suites = vec![opt.cipher.as_rustls()];
+    if opt.cipher != CipherSuite::Aes128 {
+        provider.cipher_suites.push(CipherSuite::Aes128.as_rustls());
+    }
 
     let crypto = rustls::ClientConfig::builder_with_provider(provider.into())
         .with_protocol_versions(&[&rustls::version::TLS13])

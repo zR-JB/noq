@@ -4357,7 +4357,11 @@ impl Connection {
             .map_err(|_| TransportError::CRYPTO_BUFFER_EXCEEDED("buffer allocation limit"))?;
         while let Some(chunk) = crypto_space.crypto_stream.read(usize::MAX, true) {
             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
-            if self.crypto_state.session.read_handshake(&chunk.bytes)? {
+            if self
+                .crypto_state
+                .session
+                .read_handshake(space, &chunk.bytes)?
+            {
                 self.events.push_back(Event::HandshakeDataReady);
             }
         }

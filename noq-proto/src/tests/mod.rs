@@ -32,7 +32,8 @@ use crate::{
     PathEvent, PathId, PathStatus, ReadError, ReadableError, RecvStream, SendDatagramError,
     ServerConfig,
     Side::*,
-    StreamEvent, Transmit, TransportConfig, TransportError, TransportErrorCode, VarInt, WriteError,
+    SpaceId, StreamEvent, Transmit, TransportConfig, TransportError, TransportErrorCode, VarInt,
+    WriteError,
     cid_generator::{ConnectionIdGenerator, RandomConnectionIdGenerator},
     coding::{Decodable, Encodable},
     congestion::{Controller, ControllerFactory, ControllerMetrics},
@@ -858,6 +859,32 @@ fn full_initial_window() {
     pair.client.drive(now);
     assert_eq!(pair.conn(Client).bytes_in_flight(), window);
     assert_eq!(pair.client.outbound.len() as u64, window / mtu);
+}
+
+#[test]
+fn handshake_fragments_stay_in_their_packet_space() {
+    let params = TransportParameters::default();
+    let mut client = client_config()
+        .crypto
+        .start_session(1, "localhost", &params)
+        .unwrap();
+    let mut hello = Vec::new();
+    client.write_handshake(&mut hello);
+    let (first, rest) = hello.split_at(hello.len() / 2);
+    let config = server_config();
+    for space in [SpaceId::Initial, SpaceId::Handshake] {
+        let mut server = config.crypto.start_session(1, &params);
+        assert!(!server.read_handshake(SpaceId::Initial, first).unwrap());
+        let result = server.read_handshake(space, rest);
+        if space == SpaceId::Initial {
+            assert!(result.unwrap());
+        } else {
+            assert_eq!(
+                result.unwrap_err().code,
+                TransportErrorCode::crypto(AlertDescription::UnexpectedMessage.into())
+            );
+        }
+    }
 }
 
 #[test]
