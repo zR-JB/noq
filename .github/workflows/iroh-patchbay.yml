@@ -15,7 +15,7 @@ env:
   RUST_BACKTRACE: 1
   SCCACHE_CACHE_SIZE: "10G"
   IROH_FORCE_STAGING_RELAYS: "1"
-  NEXTEST_VERSION: "0.9.80"
+  NEXTEST_VERSION: "0.9.154"
 
 # Default to read-only; jobs that need more grant it explicitly.
 permissions:
@@ -25,7 +25,7 @@ jobs:
   iroh_patchbay:
     name: iroh patchbay
     timeout-minutes: 30
-    runs-on: [self-hosted, linux, X64]
+    runs-on: ubuntu-24.04
     env:
       RUSTC_WRAPPER: "sccache"
     steps:
@@ -34,13 +34,13 @@ jobs:
         continue-on-error: true
 
       - name: Checkout noq
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: noq
           persist-credentials: false
 
       - name: Checkout iroh
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: n0-computer/iroh
           ref: main
@@ -115,7 +115,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iroh-patchbay-testdir-${{ github.sha }}
           path: |

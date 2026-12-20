@@ -24,7 +24,7 @@ env:
   RUSTDOCFLAGS: -Dwarnings
   SCCACHE_CACHE_SIZE: "10G"
   CRATES_LIST: "noq,noq-proto,noq-udp"
-  NEXTEST_VERSION: "0.9.80"
+  NEXTEST_VERSION: "0.9.154"
 
 # Default to read-only; jobs that need more grant it explicitly.
 permissions:
@@ -46,18 +46,18 @@ jobs:
             os: ubuntu-latest
             release-os: linux
             release-arch: amd64
-            runner: blacksmith-8vcpu-ubuntu-2404
+            runner: ubuntu-24.04
           - name: macOS-arm-latest
             os: macOS-latest
             release-os: darwin
             release-arch: aarch64
-            runner: blacksmith-6vcpu-macos-26
+            runner: macos-26
     env:
       RUSTC_WRAPPER: "sccache"
       SCCACHE_GHA_ENABLED: "on"
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.git-ref }}
           persist-credentials: false
@@ -169,7 +169,7 @@ jobs:
   build_and_test_windows:
     timeout-minutes: 30
     name: "Tests"
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +185,7 @@ jobs:
       BINDGEN_EXTRA_CLANG_ARGS: "--target=x86_64-pc-windows-msvc"
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.git-ref }}
           persist-credentials: false
