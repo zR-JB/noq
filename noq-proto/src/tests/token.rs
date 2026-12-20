@@ -82,6 +82,13 @@ fn client_after_retry(token_len: usize, echo_dcid: bool) -> (Connection, Instant
     .unwrap() else {
         panic!("expected an Initial packet")
     };
+    buf.clear();
+    while conn
+        .poll_transmit(now, NonZeroUsize::MIN, &mut buf)
+        .is_some()
+    {
+        buf.clear();
+    }
     let header = Header::Retry {
         src_cid: match echo_dcid {
             true => initial.dst_cid,
@@ -370,25 +377,15 @@ fn use_token_then_retry() {
     assert_eq!(pair.server.known_connections(), 0);
     assert_eq!(pair.server.known_cids(), 0);
 
-    pair.server.handle_incoming = Box::new({
-        let mut i = 0;
-        move |incoming| {
-            if i == 0 {
-                assert!(incoming.remote_address_validated());
-                assert!(incoming.may_retry());
-                i += 1;
-                IncomingConnectionBehavior::Retry
-            } else if i == 1 {
-                assert!(incoming.remote_address_validated());
-                assert!(!incoming.may_retry());
-                i += 1;
-                IncomingConnectionBehavior::Accept
-            } else {
-                panic!("too many handle_incoming iterations")
-            }
-        }
+    let client_ch_2 = pair.begin_with_retry(client_config, true);
+    pair.server.handle_incoming = Box::new(|incoming| {
+        assert!(incoming.remote_address_validated());
+        assert!(!incoming.may_retry());
+        IncomingConnectionBehavior::Accept
     });
-    let (client_ch_2, _server_ch_2) = pair.connect_with(client_config);
+    pair.drive();
+    let server_ch_2 = pair.server.assert_accept();
+    pair.finish_connect(client_ch_2, server_ch_2);
     pair.client
         .connections
         .get_mut(&client_ch_2)

@@ -70,7 +70,7 @@ fn non_zero_length_cids() {
         transport: multipath_transport_cfg,
         ..client_config()
     };
-    pair.begin_connect(client_cfg);
+    pair.begin_with_single_initial(client_cfg);
     pair.drive();
     let accept_err = pair
         .server
