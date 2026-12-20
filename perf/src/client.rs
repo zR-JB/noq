@@ -103,7 +103,7 @@ pub async fn run(opt: Opt) -> Result<()> {
 
     let endpoint = noq::Endpoint::new(endpoint_cfg, None, socket, Arc::new(TokioRuntime))?;
 
-    let default_provider = rustls::crypto::ring::default_provider();
+    let default_provider = noq::crypto::rustls::ring_provider();
     let provider = Arc::new(rustls::crypto::CryptoProvider {
         cipher_suites: PERF_CIPHER_SUITES.into(),
         ..default_provider

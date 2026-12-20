@@ -43,9 +43,9 @@ async fn ring_client_negotiates_x25519_with_stock_ring_server_without_retry() {
     // Only a HelloRetryRequest would start the plain X25519 group, and its start fails.
     let client = CryptoProvider {
         kx_groups: vec![X25519MLKEM768, &ComponentOnlyX25519],
-        ..ring::default_provider()
+        ..noq::crypto::rustls::ring_provider()
     };
-    let groups = negotiated_groups(client, ring::default_provider()).await;
+    let groups = negotiated_groups(client, noq::crypto::rustls::ring_provider()).await;
     assert_eq!(groups, [Some(NamedGroup::X25519); 2]);
 }
 
@@ -67,7 +67,7 @@ impl SupportedKxGroup for ComponentOnlyX25519 {
 fn ring_with_x25519mlkem768() -> CryptoProvider {
     CryptoProvider {
         kx_groups: vec![X25519MLKEM768, ring::kx_group::X25519],
-        ..ring::default_provider()
+        ..noq::crypto::rustls::ring_provider()
     }
 }
 

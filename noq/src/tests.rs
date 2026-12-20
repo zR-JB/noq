@@ -1,9 +1,9 @@
 #![cfg(all(feature = "rustls", any(feature = "aws-lc-rs", feature = "ring")))]
 
+#[cfg(feature = "ring")]
+use crate::crypto::rustls::ring_provider as default_provider;
 #[cfg(all(feature = "aws-lc-rs", not(feature = "ring")))]
 use rustls::crypto::aws_lc_rs::default_provider;
-#[cfg(feature = "ring")]
-use rustls::crypto::ring::default_provider;
 use testresult::TestResult;
 use tokio_stream::StreamExt;
 
@@ -444,17 +444,9 @@ async fn zero_rtt() {
                     assert_eq!(msg, MSG0);
                 }
             });
-            // TODO: PQC handshakes seem to break 0-RTT at the moment.
-            // Before changes to the feature flags, it seems we never actually
-            // tried PQC handshakes in this test. Now we do and break this test.
-            // Filed https://github.com/n0-computer/noq/issues/463 to investigate this
-            // in the future.
-            #[cfg(feature = "__rustls-post-quantum-test")]
-            established.await;
             let mut s = connection.open_uni().await.expect("open_uni");
             s.write_all(MSG0).await.expect("write");
             s.finish().unwrap();
-            #[cfg(not(feature = "__rustls-post-quantum-test"))]
             established.await;
             info!("sending 1-RTT");
             let mut s = connection.open_uni().await.expect("open_uni");

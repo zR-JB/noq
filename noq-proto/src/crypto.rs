@@ -14,7 +14,7 @@ use core::{any::Any, str};
 use bytes::BytesMut;
 
 use crate::{
-    ConnectError, PathId, Side, TransportError, shared::ConnectionId,
+    ConnectError, PathId, Side, SpaceId, TransportError, shared::ConnectionId,
     transport_parameters::TransportParameters,
 };
 
@@ -55,15 +55,13 @@ pub trait Session: Send + Sync + 'static {
     /// Returns `true` until the connection is fully established.
     fn is_handshaking(&self) -> bool;
 
-    /// Read bytes of handshake data
-    ///
-    /// This should be called with the contents of `CRYPTO` frames. If it returns `Ok`, the
+    /// Read handshake data in its original packet number space. On success, the
     /// caller should call `write_handshake()` to check if the crypto protocol has anything
     /// to send to the peer. This method will only return `true` the first time that
     /// handshake data is available. Future calls will always return false.
     ///
     /// On success, returns `true` iff `self.handshake_data()` has been populated.
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError>;
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError>;
 
     /// The peer's QUIC transport parameters
     ///

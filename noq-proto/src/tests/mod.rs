@@ -32,7 +32,8 @@ use crate::{
     PathEvent, PathId, PathStatus, ReadError, ReadableError, RecvStream, SendDatagramError,
     ServerConfig,
     Side::*,
-    StreamEvent, Transmit, TransportConfig, TransportError, TransportErrorCode, VarInt, WriteError,
+    SpaceId, StreamEvent, Transmit, TransportConfig, TransportError, TransportErrorCode, VarInt,
+    WriteError,
     cid_generator::{ConnectionIdGenerator, RandomConnectionIdGenerator},
     coding::{Decodable, Encodable},
     congestion::{Controller, ControllerFactory, ControllerMetrics},
@@ -346,12 +347,9 @@ fn client_stateless_reset() {
     );
     info!("resetting");
     pair.drive();
-    assert_matches!(
-        pair.server_conn_mut(server_ch).poll(),
-        Some(Event::ConnectionLost {
-            reason: ConnectionError::Reset
-        })
-    );
+    let server = pair.server_conn_mut(server_ch);
+    assert!(server.is_drained());
+    assert_matches!(server.poll(), None);
 }
 
 /// The client reads CONNECTION_CLOSE after the server forgets the connection.
@@ -864,6 +862,32 @@ fn full_initial_window() {
 }
 
 #[test]
+fn handshake_fragments_stay_in_their_packet_space() {
+    let params = TransportParameters::default();
+    let mut client = client_config()
+        .crypto
+        .start_session(1, "localhost", &params)
+        .unwrap();
+    let mut hello = Vec::new();
+    client.write_handshake(&mut hello);
+    let (first, rest) = hello.split_at(hello.len() / 2);
+    let config = server_config();
+    for space in [SpaceId::Initial, SpaceId::Handshake] {
+        let mut server = config.crypto.start_session(1, &params);
+        assert!(!server.read_handshake(SpaceId::Initial, first).unwrap());
+        let result = server.read_handshake(space, rest);
+        if space == SpaceId::Initial {
+            assert!(result.unwrap());
+        } else {
+            assert_eq!(
+                result.unwrap_err().code,
+                TransportErrorCode::crypto(AlertDescription::UnexpectedMessage.into())
+            );
+        }
+    }
+}
+
+#[test]
 fn high_latency_handshake() {
     let _guard = subscribe();
     let mut pair = Pair::default();
@@ -1045,12 +1069,6 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
     // caller sets the server limit to 4000 bytes
     // the client writes 8000 bytes
     const CLIENT_WRITES: usize = 8000;
-    // this gets split across 8 packets
-    // the first packet is stored in the Incoming
-    // the next three are incoming-buffered, bringing the incoming buffer size to 3600 bytes
-    // the last four are dropped due to the buffering limit and must be retransmitted
-    const EXPECTED_DROPPED: u64 = 4;
-
     let _guard = subscribe();
 
     let mut transport = TransportConfig::default();
@@ -1087,6 +1105,10 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
     pair.client_send(client_ch, s)
         .write(&vec![0; CLIENT_WRITES])
         .unwrap();
+    pair.drive_client();
+    // Incoming keeps the first datagram and the 4000-byte budget holds three more.
+    let first_flight = pair.server.inbound.len();
+    assert!(first_flight > 4);
     pair.drive();
     info!("accepting connection");
     let incoming = pair.server.waiting_incoming.pop().unwrap();
@@ -1145,7 +1167,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
             .path_stats(PathId::ZERO)
             .unwrap()
             .lost_packets,
-        EXPECTED_DROPPED
+        (first_flight - 4) as u64
     );
 }
 
@@ -1260,7 +1282,7 @@ fn incoming_alpns() {
     });
 
     let client_config = ClientConfig::new(Arc::new(client_crypto_with_alpn(client_alpns)));
-    pair.begin_connect(client_config);
+    pair.begin_with_single_initial(client_config);
     pair.drive();
     pair.server.assert_accept();
 }
@@ -1317,6 +1339,45 @@ fn alpn_mismatch() {
         pair.client_conn_mut(client_ch).poll(),
         Some(Event::ConnectionLost { reason: ConnectionError::ConnectionClosed(err) }) if err.error_code == TransportErrorCode::crypto(0x78)
     );
+}
+
+#[test]
+fn closed_in_initial_space_does_not_migrate() {
+    let _guard = subscribe();
+    let (mut pair, client_cfg) = ConnPair::builder()
+        .with_server_cfg(ServerConfig::with_crypto(Arc::new(
+            server_crypto_with_alpn(vec!["foo".into()]),
+        )))
+        .build_pair();
+    let alpn = (0..8).map(|i| vec![b'a' + i; 200]).collect();
+    let client_cfg = ClientConfig {
+        crypto: Arc::new(client_crypto_with_alpn(alpn)),
+        ..client_cfg
+    };
+    let client_ch = pair.begin_connect(client_cfg);
+
+    let mut server_ch = None;
+    for _ in 0..10 {
+        pair.blackhole_step(false, true);
+        server_ch = server_ch.or_else(|| pair.server.accepted.take().map(Result::unwrap));
+        if server_ch.is_some_and(|ch| pair.server_conn_mut(ch).is_closed()) {
+            break;
+        }
+    }
+    let server_ch = server_ch.expect("server created the connection");
+    assert!(pair.server_conn_mut(server_ch).is_closed());
+
+    pair.routes.as_basic_mut().passive_migration(Client);
+    let recvd = pair.server_conn_mut(server_ch).total_recvd();
+    let sent = pair.client_conn_mut(client_ch).stats().udp_tx.datagrams;
+    for _ in 0..10 {
+        pair.blackhole_step(false, true);
+        if pair.client_conn_mut(client_ch).stats().udp_tx.datagrams > sent {
+            break;
+        }
+    }
+    assert!(pair.client_conn_mut(client_ch).stats().udp_tx.datagrams > sent);
+    assert_eq!(pair.server_conn_mut(server_ch).total_recvd(), recvd);
 }
 
 #[test]
@@ -1525,6 +1586,46 @@ fn stream_id_limit() {
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
     let _ = chunks.finalize();
+}
+
+#[test]
+fn split_client_hello_wakes_blocked_streams() {
+    let server = ServerConfig::with_crypto(Arc::new(server_crypto_with_alpn(vec![b"h3".to_vec()])));
+    let mut pair = Pair::new(Default::default(), server);
+    let alpn = (0..60)
+        .map(|i| format!("padding-protocol-{i:03}").into_bytes())
+        .chain([b"h3".to_vec()])
+        .collect();
+    pair.begin_connect(ClientConfig::new(Arc::new(client_crypto_with_alpn(alpn))));
+    pair.drive_client();
+    let (time, first) = pair.server.inbound.pop_first().unwrap();
+    let rest: Vec<_> = pair.server.inbound.drain().collect();
+    assert!(!rest.is_empty());
+    pair.server.inbound.push(time, first);
+    pair.drive_server();
+    let ch = pair.server.assert_accept();
+    for dir in Dir::iter() {
+        assert!(pair.server_streams(ch).open(dir).is_none());
+    }
+
+    for (time, packet) in rest {
+        pair.server.inbound.push(time, packet);
+    }
+    pair.drive_server();
+    let mut available = [0; 2];
+    while let Some(event) = pair.server_conn_mut(ch).poll() {
+        if let Event::Stream(StreamEvent::Available { dir }) = event {
+            available[dir as usize] += 1;
+        }
+    }
+    assert_eq!(available, [1, 1]);
+    for dir in Dir::iter() {
+        assert!(pair.server_streams(ch).open(dir).is_some());
+    }
+    pair.drive();
+    let frames = pair.server_conn_mut(ch).stats().frame_tx;
+    assert_eq!(frames.streams_blocked_uni, 0);
+    assert_eq!(frames.streams_blocked_bidi, 0);
 }
 
 #[test]
@@ -3190,6 +3291,112 @@ fn datagram_batch_send_empty_is_ok() {
 }
 
 #[test]
+fn advertised_datagram_space_preserves_queued_packets() {
+    let _guard = subscribe();
+    let mut builder = ConnPair::builder();
+    builder.client_transport_cfg.datagram_send_buffer_size = 256;
+    let mut pair = builder.connect();
+    let first = Bytes::from(vec![0xA0; 64]);
+    let second = Bytes::from(vec![0xB0; 64]);
+    assert_eq!(
+        pair.datagrams(Client)
+            .send_many(&[first.clone(), second.clone()], false)
+            .unwrap(),
+        2
+    );
+    let space = pair.datagrams(Client).send_buffer_space();
+    assert!(space > 0);
+    let last = Bytes::from(vec![0xC0; space]);
+    pair.datagrams(Client).send(last.clone(), true).unwrap();
+    pair.drive();
+    let mut out = vec![Bytes::new(); 3];
+    assert_eq!(pair.datagrams(Server).recv_many(&mut out), 3);
+    assert_eq!(out, vec![first, second, last]);
+}
+
+#[test]
+fn datagram_send_admits_exactly_send_buffer_space() {
+    let _guard = subscribe();
+    const SEND_BUFFER_SIZE: usize = 256;
+    let mut builder = ConnPair::builder();
+    builder.client_transport_cfg.datagram_send_buffer_size = SEND_BUFFER_SIZE;
+    let mut pair = builder.connect();
+
+    let space = pair.datagrams(Client).send_buffer_space();
+    assert_eq!(space, SEND_BUFFER_SIZE - size_of::<Datagram>());
+    for drop in [false, true] {
+        assert_matches!(
+            pair.datagrams(Client).send(vec![0; space + 1].into(), drop),
+            Err(SendDatagramError::TooLarge)
+        );
+        assert_matches!(
+            pair.datagrams(Client)
+                .send_many(&[vec![0; space + 1].into()], drop),
+            Err(SendDatagramError::TooLarge)
+        );
+    }
+
+    pair.datagrams(Client)
+        .send(vec![0xA0; 64].into(), false)
+        .unwrap();
+    let space = pair.datagrams(Client).send_buffer_space();
+    assert_matches!(
+        pair.datagrams(Client)
+            .send(vec![0; space + 1].into(), false),
+        Err(SendDatagramError::Blocked(_))
+    );
+    assert_eq!(
+        pair.datagrams(Client)
+            .send_many(&[vec![0; space + 1].into()], false)
+            .unwrap(),
+        0
+    );
+    pair.datagrams(Client)
+        .send(vec![0; space].into(), false)
+        .unwrap();
+    assert_eq!(pair.datagrams(Client).send_buffer_space(), 0);
+}
+
+#[test]
+fn max_size_datagram_fits_small_receive_buffer() {
+    let _guard = subscribe();
+    let mut builder = ConnPair::builder();
+    builder.server_transport_cfg.datagram_receive_buffer_size = Some(200);
+    let mut pair = builder.connect();
+    let max = pair.datagrams(Client).max_size().unwrap();
+    let data = Bytes::from(vec![0xAB; max]);
+    pair.datagrams(Client).send(data.clone(), false).unwrap();
+    pair.drive();
+    assert_matches!(pair.poll(Server), Some(Event::DatagramReceived));
+    assert_eq!(pair.datagrams(Server).recv(), Some(data));
+}
+
+#[test]
+fn tiny_receive_buffer_disables_sending() {
+    let _guard = subscribe();
+    for size in [0, size_of::<Datagram>() - 1, size_of::<Datagram>()] {
+        let mut builder = ConnPair::builder();
+        builder.server_transport_cfg.datagram_receive_buffer_size = Some(size);
+        let mut pair = builder.connect();
+        assert_eq!(pair.datagrams(Client).max_size(), None);
+        assert_matches!(
+            pair.datagrams(Client).send(Bytes::new(), false),
+            Err(SendDatagramError::UnsupportedByPeer)
+        );
+    }
+
+    let mut builder = ConnPair::builder();
+    builder.server_transport_cfg.datagram_receive_buffer_size =
+        Some(size_of::<Datagram>() + Datagram::SIZE_BOUND - 1);
+    let mut pair = builder.connect();
+    assert_eq!(pair.datagrams(Client).max_size(), Some(0));
+    pair.datagrams(Client).send(Bytes::new(), false).unwrap();
+    pair.drive();
+    assert_matches!(pair.poll(Server), Some(Event::DatagramReceived));
+    assert_eq!(pair.datagrams(Server).recv(), Some(Bytes::new()));
+}
+
+#[test]
 fn datagram_recv_buffer_overflow() {
     let _guard = subscribe();
     const PAYLOAD_WINDOW: usize = 100;
@@ -3208,7 +3415,7 @@ fn datagram_recv_buffer_overflow() {
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     assert_eq!(
         pair.client_conn_mut(client_ch).datagrams().max_size(),
-        Some(WINDOW - Datagram::SIZE_BOUND)
+        Some(WINDOW - size_of::<Datagram>() + 1 - Datagram::SIZE_BOUND)
     );
 
     const DATA1: &[u8] = &[0xAB; (PAYLOAD_WINDOW / 3) + 1];
@@ -3521,10 +3728,8 @@ fn handshake_anti_deadlock_probe() {
     );
 }
 
-/// Ensures that the server can respond with 3 initial packets during the handshake
-/// before the anti-amplification limit kicks in when MTUs are similar.
 #[test]
-fn server_can_send_3_inital_packets() {
+fn server_first_flight_respects_amplification_limit() {
     let _guard = subscribe();
     let mut transport = TransportConfig::default();
     // Assume a low-latency connection so pacing doesn't interfere with the test
@@ -3540,10 +3745,11 @@ fn server_can_send_3_inital_packets() {
     let client_ch = pair.begin_connect(client);
     // Client sends initial
     pair.drive_client();
+    let initial_datagrams = pair.server.inbound.len();
+    assert!(initial_datagrams > 0);
     // Server sends first flight, gets blocked on anti-amplification
     pair.drive_server();
-    // Server should have queued 3 packets at this time
-    assert_eq!(pair.client.inbound.len(), 3);
+    assert_eq!(pair.client.inbound.len(), 3 * initial_datagrams);
 
     pair.drive();
     assert_matches!(
@@ -4486,23 +4692,12 @@ fn reject_manually() {
 fn validate_then_reject_manually() {
     let _guard = subscribe();
     let mut pair = Pair::default();
-    pair.server.handle_incoming = Box::new({
-        let mut i = 0;
-        move |incoming| {
-            if incoming.remote_address_validated() {
-                assert_eq!(i, 1);
-                i += 1;
-                IncomingConnectionBehavior::Reject
-            } else {
-                assert_eq!(i, 0);
-                i += 1;
-                IncomingConnectionBehavior::Retry
-            }
-        }
+    let client_ch = pair.begin_with_retry(client_config(), false);
+    pair.server.handle_incoming = Box::new(|incoming| {
+        assert!(incoming.remote_address_validated());
+        assert!(!incoming.may_retry());
+        IncomingConnectionBehavior::Reject
     });
-
-    // The server should now retry and reject incoming connections.
-    let client_ch = pair.begin_connect(client_config());
     pair.drive();
     pair.server.assert_no_accept();
     let client = pair.client.connections.get_mut(&client_ch).unwrap();
@@ -6190,12 +6385,12 @@ fn sent_packets_stats_snapshot_test() {
 
     let client_stats = pair.client_conn_mut(client_ch).stats();
     let server_stats = pair.server_conn_mut(server_ch).stats();
-    assert_eq!(client_stats.sent_packets, 13);
+    assert_eq!(client_stats.sent_packets, 11 + client_stats.frame_tx.crypto);
     // Before the first RTT sample the pacer lets the initial window go out in
     // one burst (`pacing::optimal_capacity`), so the server's
     // NEW_CONNECTION_IDs leave as 0.5-RTT data right behind its Handshake
     // flight, instead of waiting for the packet that carries HANDSHAKE_DONE.
-    assert_eq!(server_stats.sent_packets, 11);
+    assert_eq!(server_stats.sent_packets, 8 + server_stats.frame_tx.crypto);
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
     const MSG: &[u8] = b"Hello, World!";
@@ -6204,8 +6399,8 @@ fn sent_packets_stats_snapshot_test() {
 
     let client_stats2 = pair.client_conn_mut(client_ch).stats();
     let server_stats2 = pair.server_conn_mut(server_ch).stats();
-    assert_eq!(client_stats2.sent_packets, 14);
-    assert_eq!(server_stats2.sent_packets, 12);
+    assert_eq!(client_stats2.sent_packets, client_stats.sent_packets + 1);
+    assert_eq!(server_stats2.sent_packets, server_stats.sent_packets + 1);
 }
 
 #[cfg(feature = "qlog")]

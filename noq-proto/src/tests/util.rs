@@ -341,6 +341,32 @@ impl Pair {
         (client_ch, client_events, server_ch, server_events)
     }
 
+    pub(super) fn begin_with_single_initial(
+        &mut self,
+        mut config: ClientConfig,
+    ) -> ConnectionHandle {
+        self.mtu = 2048;
+        Arc::make_mut(&mut config.transport).initial_mtu(self.mtu as u16);
+        self.begin_connect(config)
+    }
+
+    pub(super) fn begin_with_retry(
+        &mut self,
+        config: ClientConfig,
+        validated: bool,
+    ) -> ConnectionHandle {
+        self.server.handle_incoming = Box::new(|_| IncomingConnectionBehavior::Wait);
+        let ch = self.begin_connect(config);
+        self.drive_client();
+        self.drive_server();
+        assert_eq!(self.server.waiting_incoming.len(), 1);
+        let incoming = self.server.waiting_incoming.pop().unwrap();
+        assert_eq!(incoming.remote_address_validated(), validated);
+        assert!(incoming.may_retry());
+        self.server.retry(incoming);
+        ch
+    }
+
     /// Just start connecting the client
     pub(super) fn begin_connect(&mut self, config: ClientConfig) -> ConnectionHandle {
         let span = info_span!("client");

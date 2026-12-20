@@ -70,6 +70,7 @@ use cid_state::CidState;
 
 mod datagrams;
 use datagrams::DatagramState;
+pub(crate) use datagrams::max_datagram_frame_size;
 pub use datagrams::{Datagrams, SendDatagramError};
 
 mod mtud;
@@ -4356,7 +4357,11 @@ impl Connection {
             .map_err(|_| TransportError::CRYPTO_BUFFER_EXCEEDED("buffer allocation limit"))?;
         while let Some(chunk) = crypto_space.crypto_stream.read(usize::MAX, true) {
             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
-            if self.crypto_state.session.read_handshake(&chunk.bytes)? {
+            if self
+                .crypto_state
+                .session
+                .read_handshake(space, &chunk.bytes)?
+            {
                 self.events.push_back(Event::HandshakeDataReady);
             }
         }
@@ -4722,10 +4727,6 @@ impl Connection {
             match conn_err {
                 ConnectionError::ApplicationClosed(reason) => self.state.move_to_closed(reason),
                 ConnectionError::ConnectionClosed(reason) => self.state.move_to_closed(reason),
-                // A reset only ends the draining period; the peer's close reason stands.
-                ConnectionError::Reset if matches!(self.state.as_type(), StateType::Draining) => {
-                    self.state.move_to_drained(None, &mut self.endpoint_events);
-                }
                 ConnectionError::Reset
                 | ConnectionError::TransportError(TransportError {
                     code: TransportErrorCode::AEAD_LIMIT_REACHED,
@@ -7630,10 +7631,11 @@ impl Connection {
     /// confirmed when you know the peer successfully received and successfully processed
     /// your TLS Finished message.
     ///
-    /// Implementation-wise this is the point at which the handshake crypto keys are
-    /// discarded. So we can use this to know if the handshake is confirmed.
+    /// Initial keys outlive a refusal that never installed Handshake keys.
     fn is_handshake_confirmed(&self) -> bool {
-        !self.is_handshaking() && !self.crypto_state.has_keys(EncryptionLevel::Handshake)
+        !self.is_handshaking()
+            && !self.crypto_state.has_keys(EncryptionLevel::Initial)
+            && !self.crypto_state.has_keys(EncryptionLevel::Handshake)
     }
 }
 

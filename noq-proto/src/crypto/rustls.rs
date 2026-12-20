@@ -17,13 +17,13 @@ pub use rustls::Error;
 use rustls::{
     self, CipherSuite,
     pki_types::{CertificateDer, ServerName},
-    quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Suite, Version},
+    quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Space, Suite, Version},
 };
 #[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
 use rustls::{client::danger::ServerCertVerifier, pki_types::PrivateKeyDer};
 
 use crate::{
-    ConnectError, ConnectionId, PathId, Side, TransportError, TransportErrorCode,
+    ConnectError, ConnectionId, PathId, Side, SpaceId, TransportError, TransportErrorCode,
     crypto::{
         self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, UnsupportedVersion,
     },
@@ -111,8 +111,13 @@ impl crypto::Session for TlsSession {
         self.inner.is_handshaking()
     }
 
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
-        self.inner.read_hs(buf).map_err(|e| {
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {
+        let space = match space {
+            SpaceId::Initial => Space::Initial,
+            SpaceId::Handshake => Space::Handshake,
+            SpaceId::Data => Space::ApplicationData,
+        };
+        self.inner.read_hs_in_space(buf, space).map_err(|e| {
             if let Some(alert) = self.inner.alert() {
                 TransportError {
                     code: TransportErrorCode::crypto(alert.into()),
@@ -634,7 +639,17 @@ pub(crate) fn configured_provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 #[cfg(feature = "ring")]
 pub(crate) fn configured_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(ring_provider())
+}
+
+/// The provider selected by the ring feature, including when both backends are enabled.
+#[cfg(feature = "ring")]
+#[expect(
+    deprecated,
+    reason = "The ring feature explicitly requests this backend"
+)]
+pub fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 fn to_vec(params: &TransportParameters) -> Vec<u8> {
